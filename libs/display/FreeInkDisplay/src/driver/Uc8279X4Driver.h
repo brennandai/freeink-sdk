@@ -19,8 +19,9 @@
 // required — see displayStart), and orientation all confirmed on hardware.
 //
 // Same KW differential paradigm as the UC8179 sibling: DTM1 (0x10) = OLD plane,
-// DTM2 (0x13) = NEW plane, OTP waveforms for B/W (PSR REG=0 at refresh),
-// external 5x49 LUTs for AA grayscale (REG=1). BUSY_N is low while busy;
+// DTM2 (0x13) = NEW plane, OTP waveforms for B/W DU (PSR REG=0 at refresh),
+// external 5x49 LUTs for AA grayscale and, on LUT_VER 0x02, the B/W GC
+// (REG=1; FREEINK_UC8279X4_GC_WAVEFORM selects the bank). BUSY_N is low while busy;
 // production waits one tick and then polls until it returns HIGH.
 
 #include "PanelDriver.h"
@@ -28,8 +29,8 @@
 namespace freeink {
 
 struct Uc8279X4Config {
-  // PSR (0x00) byte 0 as written at init and for the AA path (REG bit5=1,
-  // external LUT). Built-in refreshes re-assert (psr0 & 0xDF) = REG=0 -> OTP.
+  // PSR (0x00) byte 0 as written at init and for the AA and register-GC paths
+  // (REG bit5=1, external LUT). OTP refreshes re-assert (psr0 & 0xDF) = REG=0.
   uint8_t psr0;
   // PSR (0x00) byte 1.
   uint8_t psr1;
@@ -90,6 +91,10 @@ class Uc8279X4Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+#if FREEINK_DEVICE_X4PRO
+  bool supportsPageTurnCleanup() const override;
+  void preferQuickClean(bool manual = false) override;
+#endif
 
   // --- 4-level grayscale (anti-aliasing) ---
   // External-LUT path (ported from the UC8179 sibling). CrossPoint supplies DELTA
@@ -132,6 +137,9 @@ class Uc8279X4Driver : public PanelDriver {
   bool _textVoltsSet = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
+#if FREEINK_DEVICE_X4PRO
+  void primeOtpSettings(EpdBus& bus);
+#endif
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
   // visible offset, visible rows in the stock convention (forward order, bytes
   // as-is; FREEINK_UC8279X4_ROWREV/XMIRROR can flip either axis for future
@@ -166,7 +174,8 @@ class Uc8279X4Driver : public PanelDriver {
   // absolute plane0, copyGrayscaleMsb derives plane1 and recovers the base for
   // the post-DRF restore. SPIRAM-backed, framebuffer-sized, allocated in begin().
   uint8_t* _grayBase = nullptr;
-  bool _grayImagePass = false;
+  enum class OverlayBank : uint8_t { Auto, DenseImage, ShortAA };
+  OverlayBank _overlayBank = OverlayBank::Auto;
   bool _grayBaseValid = false;
   bool _absoluteGrayPlanes = false;
   bool _absoluteInput = false;
@@ -181,6 +190,16 @@ class Uc8279X4Driver : public PanelDriver {
   // by the next B/W displayStart to RE-DRIVE every pixel to its target (DTM1 =
   // ~newframe), scrubbing the residue with a cheap DU (no GC flash).
   bool _redriveAfterGray = false;
+#if FREEINK_DEVICE_X4PRO
+  enum class CleanHint : uint8_t { None, PageTurn, Manual };
+  CleanHint _nextClean = CleanHint::None;
+  // Boot/wake and grayscale require a strong automatic cleanup. An explicit
+  // manual clean can run first without discharging that obligation.
+  bool _strongGcPending = true;
+  // True while the drive settings still match the last OTP refresh.
+  bool _otpSettingsLoaded = false;
+  bool _pendingStrongGc = false;
+#endif
   // Async split state (see Uc8179Driver for the contract).
   bool _pendingRefresh = false;
   bool _pendingTurnOff = false;

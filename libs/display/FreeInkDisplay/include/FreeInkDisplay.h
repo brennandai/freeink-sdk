@@ -133,6 +133,13 @@ class FreeInkDisplay {
   // follows. X3 uses the OEM differential base waveform; other panels display
   // normally with `fallback` mode. See PanelDriver::displayGrayscaleBase.
   void displayGrayscaleBase(RefreshMode fallback = HALF_REFRESH, bool turnOffScreen = false);
+  // One-shot: call immediately before displayGrayscaleBase(FAST_REFRESH) to
+  // shade a B/W image with the short AA bank on verified X4 Pro UC8279 0x02.
+#if FREEINK_DEVICE_X4PRO
+  void preferImageOverlay();
+#else
+  void preferImageOverlay() {}
+#endif
   // Starts a mode-bound pass. Absolute uploads must cover both complete planes
   // (full buffers or consecutive strips per plane) before displayGrayBuffer().
   // False means the requested mode is unavailable; no base was painted.
@@ -305,6 +312,16 @@ class FreeInkDisplay {
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();
+#if FREEINK_DEVICE_X4PRO
+  // True only when the selected panel has distinct quick and strong clean waveforms.
+  bool supportsPageTurnCleanup() const;
+  // Hint the next B/W Full/Half paint. A routine page turn yields to recovery;
+  // an explicit manual refresh uses the quick bank and leaves recovery pending.
+  void preferQuickClean(bool manual = false);
+#else
+  bool supportsPageTurnCleanup() const { return false; }
+  void preferQuickClean(bool = false) {}
+#endif
   void beginDisplayWork();
   void abortPostRefresh();
   bool postRefreshAborted() const;
@@ -457,6 +474,9 @@ class FreeInkDisplay {
   // One pending flag for every deferred refresh (X4 async fire, X3 split);
   // drained by syncPendingAsync() through the driver's displayFinish().
   GrayscaleMode _grayscaleMode = GrayscaleMode::Overlay;
+#if FREEINK_DEVICE_X4PRO
+  bool _nextImageOverlay = false;
+#endif
   uint16_t _grayRows[2] = {0, 0};
   bool _grayPassFailed = false;
   void cancelGrayscalePass();

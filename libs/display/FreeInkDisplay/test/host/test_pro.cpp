@@ -1148,10 +1148,19 @@ static void testTextAaAllocationFailure() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+void testUc8279X4Gc();
+void testUc8279X4ImageOverlay();
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "onepage") == 0) {
     testOnePage();
     std::puts("OnePage Osptek init, partial refresh, power state and grayscale cleanup passed");
+    return 0;
+  }
+  if (argc > 1 && std::strcmp(argv[1], "gc") == 0) {
+    testUc8279X4Gc();
+    testUc8279X4ImageOverlay();
+    std::puts("UC8279 X4 Pro GC waveforms, image overlays, power, AA recovery, and panel gating passed");
     return 0;
   }
   if (argc > 1 && std::strcmp(argv[1], "metalio") == 0) {
