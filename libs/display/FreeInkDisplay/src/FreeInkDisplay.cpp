@@ -520,6 +520,9 @@ uint8_t* FreeInkDisplay::lendBuildStorage(uint32_t* sizeOut) {
     return nullptr;
   }
   syncPendingAsync();  // a refresh in flight was reading these bytes
+#if FREEINK_DEVICE_X4PRO
+  if (_nextImageOverlay || _grayscaleMode == GrayscaleMode::ImageOverlay) cancelGrayscalePass();
+#endif
   _buildLent = true;
   frameBuffer = nullptr;                          // rendering is unavailable while the bytes are lent
   _shadowValid = false;                           // controller baseline no longer matches
@@ -756,6 +759,14 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
     displayBuffer(mode, turnOffScreen);
     return;
   }
+#if FREEINK_DEVICE_X4PRO && !defined(EINK_DISPLAY_SINGLE_BUFFER_MODE)
+  // With the secondary away, a redraw-safe async has nowhere to park the
+  // submitted frame for the UC8279's post-waveform OLD-plane upload.
+  if (!noShadow && !frameBufferActive && supportsPageTurnCleanup()) {
+    displayBuffer(mode, turnOffScreen);
+    return;
+  }
+#endif
   DisplayPmLock pmLock;
   syncPendingAsync();
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -936,6 +947,9 @@ bool FreeInkDisplay::displayGrayscaleWindow(uint16_t x, uint16_t y, uint16_t w, 
 }
 
 void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* lut, bool factoryMode) {
+#if FREEINK_DEVICE_X4PRO
+  _nextImageOverlay = false;
+#endif
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   Serial.printf("[EPD] displayGrayBuffer\n");
 #endif
@@ -953,12 +967,27 @@ void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* 
   syncPendingAsync();
   _shadowValid = false;
   _redRamSynced = false;  // grayscale leaves RED holding a gray plane, not the BW baseline
-  if (_grayPassFailed) return;
+  if (_grayPassFailed) {
+#if FREEINK_DEVICE_X4PRO
+    if (_grayscaleMode == GrayscaleMode::ImageOverlay) cancelGrayscalePass();
+#endif
+    return;
+  }
   if (_grayscaleMode != GrayscaleMode::Overlay) {
     if (_grayRows[0] != getDisplayHeight() || _grayRows[1] != getDisplayHeight() || lut != nullptr) {
       cancelGrayscalePass();
       return;
     }
+#if FREEINK_DEVICE_X4PRO
+    if (_grayscaleMode == GrayscaleMode::ImageOverlay) {
+      _driver->displayGray(_bus, frameBuffer, turnOffScreen, nullptr, false);
+      // The driver restored the B/W baseline. A successful overlay doesn't
+      // owe the unconditional resync used for complete-plane images.
+      _grayscaleMode = GrayscaleMode::Overlay;
+      _grayPassFailed = true;  // suppress a repeated activation
+      return;
+    }
+#endif
     _driver->displayGray(_bus, frameBuffer, turnOffScreen, nullptr, true);
     _inversionDirty = false;
     cancelGrayscalePass();
@@ -1003,6 +1032,9 @@ void FreeInkDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_
 }
 
 void FreeInkDisplay::cancelGrayscalePass() {
+#if FREEINK_DEVICE_X4PRO
+  _nextImageOverlay = false;
+#endif
   if (_grayscaleMode == GrayscaleMode::Overlay) return;
   if (_driver) _driver->requestResync(1);
   _grayscaleMode = GrayscaleMode::Overlay;
@@ -1013,6 +1045,10 @@ void FreeInkDisplay::cancelGrayscalePass() {
 bool FreeInkDisplay::acceptGrayscaleRows(unsigned plane, const uint8_t* data, uint16_t y, uint16_t rows) {
   if (_grayscaleMode == GrayscaleMode::Overlay) return true;
   const auto h = getDisplayHeight();
+#if FREEINK_DEVICE_X4PRO
+  // Overlay MSB is folded against the complete LSB plane.
+  if (_grayscaleMode == GrayscaleMode::ImageOverlay && plane == 1 && _grayRows[0] != h) _grayPassFailed = true;
+#endif
   if (_grayPassFailed || !data || !rows || (plane == 1 && _grayRows[0] == 0) || y != _grayRows[plane] || y >= h ||
       rows > h - y) {
     _grayPassFailed = true;
@@ -1026,6 +1062,9 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
   cancelGrayscalePass();
   const auto caps = grayscaleCapabilities(mode);
   if (!caps.supported()) return false;
+#if FREEINK_DEVICE_X4PRO
+  if (mode == GrayscaleMode::ImageOverlay && !frameBuffer) return false;
+#endif
   // A pending inversion change needs a non-fast base, as in displayBuffer().
   // Painting it with displayBuffer() first would swap the buffers and hand
   // beginGrayscale() the previous page.
@@ -1045,7 +1084,17 @@ bool FreeInkDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallba
   return true;
 }
 
+#if FREEINK_DEVICE_X4PRO
+void FreeInkDisplay::preferImageOverlay() {
+  _nextImageOverlay = frameBuffer && grayscaleCapabilities(GrayscaleMode::ImageOverlay).supported();
+}
+#endif
+
 void FreeInkDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
+#if FREEINK_DEVICE_X4PRO
+  if (_nextImageOverlay && fallback == FAST_REFRESH &&
+      displayGrayscaleBase(GrayscaleMode::ImageOverlay, fallback, turnOffScreen)) return;
+#endif
   cancelGrayscalePass();
   _grayPassFailed = false;
   if (_inverted || _inversionDirty) {
@@ -1069,6 +1118,9 @@ bool FreeInkDisplay::supportsDeferredGrayscaleBase() const {
 }
 
 bool FreeInkDisplay::displayGrayscaleBaseAsync(RefreshMode fallback) {
+#if FREEINK_DEVICE_X4PRO
+  _nextImageOverlay = false;  // the hint is only for the blocking FAST base
+#endif
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
   if (supportsDeferredGrayscaleBase()) {
     DisplayPmLock pmLock;
@@ -1205,10 +1257,20 @@ void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {
 #endif
 
 void FreeInkDisplay::requestResync(uint8_t settlePasses) {
+#if FREEINK_DEVICE_X4PRO
+  _nextImageOverlay = false;
+  if (_grayscaleMode == GrayscaleMode::ImageOverlay) {
+    _grayPassFailed = true;
+    _grayscaleMode = GrayscaleMode::Overlay;
+  }
+#endif
   if (_driver) _driver->requestResync(settlePasses);
 }
 
 void FreeInkDisplay::setReaderRefresh(const bool reading) {
+#if FREEINK_DEVICE_X4PRO
+  if (_nextImageOverlay || _grayscaleMode == GrayscaleMode::ImageOverlay) cancelGrayscalePass();
+#endif
   if (_driver) _driver->setReaderRefresh(reading);
 }
 
@@ -1222,6 +1284,43 @@ void FreeInkDisplay::setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
 
 void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
+}
+
+bool FreeInkDisplay::supportsPageTurnCleanup() const {
+#if FREEINK_DEVICE_X4PRO
+  return _driver && _driver->supportsPageTurnCleanup();
+#else
+  return false;
+#endif
+}
+
+void FreeInkDisplay::preferQuickClean() {
+#if FREEINK_DEVICE_X4PRO
+  if (_driver) _driver->preferQuickClean();
+#endif
+}
+
+bool FreeInkDisplay::tryDisplayMagicPass(bool turnOffScreen) {
+#if FREEINK_DEVICE_X4PRO
+  if (!supportsPageTurnCleanup() || !frameBuffer || _inverted || _inversionDirty) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  cancelGrayscalePass();
+  if (!_driver->tryDisplayMagicPass(_bus, frameBuffer, turnOffScreen)) return false;
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // A normal display swaps: active is the OLD page, and write is the newly
+  // composed target. Keep both host buffers current for repeats and cleanup.
+  if (frameBufferActive) memcpy(frameBufferActive, frameBuffer, bufferSize);
+  _redBaselineAuthoritative = false;
+#endif
+  _grayPassFailed = false;
+  _shadowValid = false;
+  _redRamSynced = true;
+  return true;
+#else
+  (void)turnOffScreen;
+  return false;
+#endif
 }
 
 void FreeInkDisplay::beginDisplayWork() {

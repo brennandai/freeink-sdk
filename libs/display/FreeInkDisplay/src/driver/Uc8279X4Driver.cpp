@@ -8,6 +8,16 @@
 #include <string.h>
 
 #include "../lut/Uc8279X3Luts.h"
+#if FREEINK_DEVICE_X4PRO
+#include "../lut/Uc8279X4GcLuts.h"
+
+// B/W GC (Full/Half) waveform: 0 = the controller's OTP GC, 1 = the register
+// copy of that OTP bank (one-time validation), 2 = the merged-payback bank.
+// The register banks come from a LUT_VER 0x02 panel; other panels keep OTP.
+#ifndef FREEINK_UC8279X4_GC_WAVEFORM
+#define FREEINK_UC8279X4_GC_WAVEFORM 2
+#endif
+#endif
 
 // Orientation of the visible-row stream, switchable per build for field A/B.
 // Defaults (0/0) = the stock convention, HARDWARE-CONFIRMED upright on a field
@@ -69,7 +79,7 @@ constexpr GrayLut kXtfAa68[5] = {
 // command-prefixed, 42 data bytes each (distinct from the 49-byte display bank).
 // Same layout as the UC8179 sibling's kGrayPreBwMid.
 constexpr uint8_t PREBW_LUT_LEN = 42;
-const uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
+constexpr uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
     {0x20, 0x01, 0x06, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x04, 0x00, 0x00, 0x01, 0x01},
     {0x21, 0x01, 0x06, 0x81, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x04, 0x00, 0x00, 0x01, 0x01},
     {0x22, 0x01, 0x86, 0x81, 0x86, 0x86, 0x01, 0x01, 0x01, 0x82, 0x84, 0x00, 0x00, 0x01, 0x01},
@@ -77,6 +87,24 @@ const uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
     {0x24, 0x01, 0x06, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x44, 0x00, 0x00, 0x01, 0x01},
     // remaining bytes of each 42-byte table are zero (aggregate init).
 };
+
+#if FREEINK_DEVICE_X4PRO && FREEINK_UC8279X4_GC_WAVEFORM == 2
+// YACP's QY Magic bank moves the late four-frame BB pulse to the first
+// slot. Exchange the same slots on VCOM and every transition to retain dose.
+struct SettleBank {
+  uint8_t rows[5][PREBW_LUT_LEN + 1];
+};
+constexpr SettleBank makeMagicBank() {
+  SettleBank bank{};
+  for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned j = 0; j <= PREBW_LUT_LEN; ++j) bank.rows[i][j] = kXtfPreBwMid[i][j];
+    bank.rows[i][2] = kXtfPreBwMid[i][10];
+    bank.rows[i][10] = kXtfPreBwMid[i][2];
+  }
+  return bank;
+}
+constexpr SettleBank kMagicBank = makeMagicBank();
+#endif
 
 const uint8_t* selectImagePacket() {
   const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
@@ -213,6 +241,49 @@ constexpr GrayBank kQualityBank = makeQualityBank();
 // absolute planes send dark gray as (DTM1, DTM2) = (0, 1), which selects 0x22.
 constexpr uint8_t kQualityLutReg[5] = {0x20, 0x21, 0x23, 0x22, 0x24};
 
+constexpr char kOtpDrfTag[] = " 8279x4_DRF";
+#if FREEINK_DEVICE_X4PRO
+constexpr uint8_t GC_LUT_PANEL_VARIANT = 0x02;
+#if FREEINK_UC8279X4_GC_WAVEFORM == 0
+constexpr const Uc8279X4GcLut* kGcLuts = nullptr;
+constexpr const Uc8279X4GcLut* kGcStrongLuts = nullptr;
+constexpr const char* kGcDrfTag = kOtpDrfTag;
+constexpr const char* kGcStrongDrfTag = kOtpDrfTag;
+#elif FREEINK_UC8279X4_GC_WAVEFORM == 1
+constexpr const Uc8279X4GcLut* kGcLuts = kUc8279X4GcControl;
+constexpr const Uc8279X4GcLut* kGcStrongLuts = kUc8279X4GcControl;
+constexpr const char* kGcDrfTag = " 8279x4_GC_CONTROL_DRF";
+constexpr const char* kGcStrongDrfTag = kGcDrfTag;
+#elif FREEINK_UC8279X4_GC_WAVEFORM == 2
+constexpr const Uc8279X4GcLut* kGcLuts = kUc8279X4GcMerged;
+constexpr const Uc8279X4GcLut* kGcStrongLuts = kUc8279X4GcMergedStrong;
+constexpr const char* kGcDrfTag = " 8279x4_GC_MERGED_DRF";
+constexpr const char* kGcStrongDrfTag = " 8279x4_GC_MERGED_STRONG_DRF";
+#else
+#error "FREEINK_UC8279X4_GC_WAVEFORM must be 0 (OTP), 1 (control) or 2 (merged)"
+#endif
+
+// The register GC bank for the probed panel, or nullptr to run the OTP GC.
+// `strong` selects the longer bank used to clear dark or grayscale screens.
+const Uc8279X4GcLut* gcRegisterLuts(bool strong) {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro ||
+      BoardConfig::ACTIVE.displayControllerVariant != GC_LUT_PANEL_VARIANT) return nullptr;
+  return strong ? kGcStrongLuts : kGcLuts;
+}
+
+const char* bwDrfTag(bool partial, bool strong) {
+  if (partial || gcRegisterLuts(strong) == nullptr) return kOtpDrfTag;
+  return strong ? kGcStrongDrfTag : kGcDrfTag;
+}
+
+void uploadGcLuts(EpdBus& bus, const Uc8279X4GcLut* luts) {
+  for (uint8_t i = 0; i < UC8279X4_GC_LUT_COUNT; i++) {
+    bus.cmd(luts[i].reg);
+    bus.data(luts[i].data, UC8279X4_GC_LUT_LEN);
+  }
+}
+#endif
+
 }  // namespace
 
 const Uc8279X4Config& uc8279X4DefaultConfig() {
@@ -292,8 +363,13 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 void Uc8279X4Driver::begin(EpdBus& bus) {
   _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
                    _h);
+#if FREEINK_DEVICE_X4PRO
+  _strongGcPending = true;
+  _quickGcNext = false;
+  _magicPlanesSynced = false;
+#endif
   _directGrayOnPanel = false;
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   _oldPlaneValid = false;
@@ -395,50 +471,64 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
   bus.cmd(CMD_POWER_ON);
   bus.waitBusy(tag);
   _isScreenOn = true;
+#if FREEINK_DEVICE_X4PRO
+  _otpSettingsLoaded = false;  // PON reloads MTP defaults
+#endif
+}
+
+void Uc8279X4Driver::snapshotGrayscaleBase(const uint8_t* fb) {
+  _grayBaseValid = _grayBase && fb;
+  _absoluteGrayPlanes = false;
+  if (_grayBaseValid) memcpy(_grayBase, fb, _bufferSize);
 }
 
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   _textAa.invalidate();
-  const bool paintDestination = _directGrayOnPanel;
+  const bool leavingDirectGray = _directGrayOnPanel;
   _directGrayOnPanel = false;
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   (void)prev;
   // Snapshot the B/W base for a grayscale overlay that may follow (the reader
   // draws this base, then folds it into the absolute AA planes). Harmless for
   // pure B/W paints — it's just a memcpy that the next AA page consumes.
-  _grayBaseValid = false;
-  _absoluteGrayPlanes = false;
-  if (_grayBase != nullptr && fb != nullptr) {
-    memcpy(_grayBase, fb, _bufferSize);
-    _grayBaseValid = true;
-  }
-  // Same differential model as the UC8179 sibling: only an EXPLICIT Fast request
-  // uses the PTIN/PTOUT DU partial (OLD plane = previous displayed frame). Full
-  // AND Half both run the clearing OTP GC waveform — but they seed the OLD plane
-  // DIFFERENTLY (this is the load-bearing distinction, copied from UC8179):
-  //   * Half = charge SCRUB: OLD = complement of the target, so EVERY pixel
-  //     (including white background) is forced through a transition cell and no
-  //     WW/BB pixel idles with stale AA charge. A white-seed GC only redraws
-  //     black-target pixels and leaves background ghost parked in WW — that was
-  //     the residual ghosting seen after fix9's white-seed Half.
-  //   * Full = absolute-from-white seed (the known clean full flash).
-  // Half is CrossPoint's periodic ghost-cleanup (every getRefreshFrequency()
-  // pages) AND the manual force-refresh; it MUST scrub, exactly like UC8179.
+  snapshotGrayscaleBase(fb);
+  // Only an explicit Fast with a valid baseline can use the differential DU.
+  // Full and Half both use GC. For OTP keep the stock distinction: a Half
+  // scrubs every pixel (OLD = ~target); a Full drives from a white seed.
   const bool scrub = (mode == RefreshMode::Half);
   const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
-  if (paintDestination) {
-    streamPlane(bus, CMD_DTM1, fb, true);
-    streamPlane(bus, CMD_DTM2, fb);
-    startBwRefresh(bus, true);
-    bus.waitRefreshComplete(" 8279x4_BW_TARGET_DRF");
-    bus.cmd(CMD_PARTIAL_OUT);
+  if (leavingDirectGray) {
+#if FREEINK_DEVICE_X4PRO
+    if (mode != RefreshMode::Fast && supportsPageTurnCleanup()) {
+      // Leave the image LUT via factory DU, with every pixel on its idle WW
+      // row. No destination bits reach the panel until after this activation.
+      bus.fillPlane(CMD_DTM1, 0xff, _tresH, _wb);
+      bus.fillPlane(CMD_DTM2, 0xff, _tresH, _wb);
+      primeOtpSettings(bus);
+    } else
+#endif
+    {
+      streamPlane(bus, CMD_DTM1, fb, true);
+      streamPlane(bus, CMD_DTM2, fb);
+      startBwRefresh(bus, true);
+      bus.waitRefreshComplete(" 8279x4_BW_TARGET_DRF");
+      bus.cmd(CMD_PARTIAL_OUT);
+    }
   }
 
   streamPlane(bus, CMD_DTM2, fb);
   if (!fast) {
+#if FREEINK_DEVICE_X4PRO
+    if (gcRegisterLuts(false) != nullptr) {
+      // Register GC rows ignore OLD. OLD = target keeps every pixel on the
+      // unambiguous WW (0x21) / KK (0x24) rows, which still drive a full GC.
+      streamPlane(bus, CMD_DTM1, fb);
+      if (!_otpSettingsLoaded || !_isScreenOn) primeOtpSettings(bus);
+    } else
+#endif
     if (scrub) {
       // Half scrub: OLD = ~target -> every pixel transitions, purging idle charge.
       streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
@@ -452,14 +542,20 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     // residual edge charge before restoring the ordinary differential baseline.
     streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
   }
-  // Consumed: the white-seed (!fast) or the re-drive above already scrubbed any
-  // post-AA gray residue for this frame.
+  // The clean or the re-drive above already scrubbed the post-AA residue.
   _redriveAfterGray = false;
 
+  // Only a hinted page-turn cleanup of a plain B/W page takes the quick bank.
+#if FREEINK_DEVICE_X4PRO
+  _pendingStrongGc = !fast && (!_quickGcNext || _strongGcPending || turnOff);
+  _quickGcNext = false;
+  if (!fast) _strongGcPending = false;
+#endif
   startBwRefresh(bus, fast);
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
+  _needFullClear = false;  // consume this request; a resync during BUSY is for the next paint
   return true;
 }
 
@@ -469,6 +565,8 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   // writes the 1-byte CDI on EVERY refresh, 0x97 full / 0xD7 partial — then
   // CCSET/TSSET (+ PFS/gate-scan on partial), PON, the partial window, and a
   // PSR rewrite between PON and DRF (same latch behavior as the AA path).
+  // A register GC keeps that sequence and only latches REG=1 and uploads its
+  // bank before DRF, the AA path's PSR -> LUT -> DRF order.
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(fast ? _cfg.cdiBwFast : _cfg.cdiBwFull);
   bus.cmd(CMD_CCSET);
@@ -509,8 +607,21 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(0x01);
   }
   bus.cmd(CMD_PANEL_SETTING);
-  bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // REG cleared -> OTP (0x13)
+  uint8_t psr = _cfg.psr0 & 0xDF;  // REG=0: OTP
+#if FREEINK_DEVICE_X4PRO
+  const Uc8279X4GcLut* gcLuts = fast ? nullptr : gcRegisterLuts(_pendingStrongGc);
+  if (gcLuts) psr = _cfg.psr0;
+#endif
+  bus.data(psr);
   bus.data(_cfg.psr1);
+#if FREEINK_DEVICE_X4PRO
+  if (gcLuts) {
+    uploadGcLuts(bus, gcLuts);
+  } else {
+    _otpSettingsLoaded = true;
+    if (gcRegisterLuts(false)) _textVoltsSet = false;  // OTP replaced the one-pass text settings
+  }
+#endif
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Confirm the waveform started (BUSY dropped) before returning, so
   // displayFinish() only rides out the completion edge.
@@ -553,18 +664,36 @@ void Uc8279X4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t
   _winActive = false;
 }
 
+#if FREEINK_DEVICE_X4PRO
+// A register GC runs with whatever drive settings the controller holds. After
+// PON they are the MTP defaults; the RC3 one-pass text and image packets can
+// also override them. Run the stock DU once on identical OLD and NEW to load its
+// OTP record without developing any pixels.
+void Uc8279X4Driver::primeOtpSettings(EpdBus& bus) {
+  startBwRefresh(bus, true);
+  bus.waitRefreshComplete(" 8279x4_PRIME_DRF");
+  bus.cmd(CMD_PARTIAL_OUT);
+}
+#endif
+
 void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
 
-  bus.waitRefreshComplete(" 8279x4_DRF");
+#if FREEINK_DEVICE_X4PRO
+  bus.waitRefreshComplete(bwDrfTag(_pendingPartial, _pendingStrongGc));
+#else
+  bus.waitRefreshComplete(kOtpDrfTag);
+#endif
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);
 
   // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
   // diffs against it (same ghosting management as the UC8179 sibling).
   streamPlane(bus, CMD_DTM1, fb);
   _oldPlaneValid = true;
-  _needFullClear = false;
+#if FREEINK_DEVICE_X4PRO
+  _magicPlanesSynced = !_winActive;
+#endif
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
@@ -575,7 +704,7 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
 void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
   _textAa.invalidate();
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   (void)settlePasses;
@@ -584,10 +713,50 @@ void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
 
 void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
 
+#if FREEINK_DEVICE_X4PRO
+bool Uc8279X4Driver::supportsPageTurnCleanup() const {
+  return FREEINK_UC8279X4_GC_WAVEFORM == 2 &&
+         BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279 &&
+         gcRegisterLuts(false) != nullptr;
+}
+
+void Uc8279X4Driver::preferQuickClean() {
+  if (supportsPageTurnCleanup()) _quickGcNext = true;
+}
+
+bool Uc8279X4Driver::tryDisplayMagicPass(EpdBus& bus, const uint8_t* fb, bool turnOff) {
+#if FREEINK_UC8279X4_GC_WAVEFORM == 2
+  if (!fb || !supportsPageTurnCleanup() || _pendingRefresh || !_magicPlanesSynced || _needFullClear ||
+      !_oldPlaneValid || _strongGcPending || _textAa.active()) return false;
+
+  bus.waitBusy(" 8279x4_magic_ready");
+  // PON reloads MTP. Prime on the retained identical OLD/NEW planes before
+  // sending the destination; the register settle then uses factory drive settings.
+  if (!_isScreenOn || !_otpSettingsLoaded) primeOtpSettings(bus);
+  streamPlane(bus, CMD_DTM2, fb);
+  runSettle(bus, kMagicBank.rows, " 8279x4_MAGIC_DRF");
+  streamPlane(bus, CMD_DTM1, fb);
+  snapshotGrayscaleBase(fb);
+  _quickGcNext = false;
+  if (turnOff) {
+    bus.cmd(CMD_POWER_OFF);
+    bus.waitBusy(" 8279x4_magic_POF");
+    _isScreenOn = false;
+  }
+  return true;
+#else
+  return false;
+#endif
+}
+#endif
+
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
+#if FREEINK_DEVICE_X4PRO
+  _magicPlanesSynced = false;
+#endif
   _textAa.invalidate();
   _directGrayOnPanel = false;
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   if (_isScreenOn) {
@@ -606,6 +775,12 @@ void Uc8279X4Driver::deepSleep(EpdBus& bus) {
 // conflated them → white-text ghosting). plane0/LSB -> DTM1 (0x10),
 // plane1/MSB -> DTM2 (0x13).
 GrayscaleCapabilities Uc8279X4Driver::grayscaleCapabilities(GrayscaleMode mode) const {
+#if FREEINK_DEVICE_X4PRO
+  if (mode == GrayscaleMode::ImageOverlay && BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro &&
+      BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279 &&
+      BoardConfig::ACTIVE.displayControllerVariant == 0x02)
+    return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, _textAa.ready(), false, false};
+#endif
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
     return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, true, false, false};
   // Firmware 26110201 adds an explicit ZHX quality packet for Pro 0x67.
@@ -619,6 +794,10 @@ GrayscaleCapabilities Uc8279X4Driver::grayscaleCapabilities(GrayscaleMode mode) 
 
 void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                     bool turnOff) {
+#if FREEINK_DEVICE_X4PRO
+  _quickGcNext = false;
+  _strongGcPending = true;
+#endif
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needFullClear) display(bus, fb, nullptr, fallback, false);
     _absoluteInput = false;
@@ -626,7 +805,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     return;
   }
   _textAa.invalidate();
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   if (mode == GrayscaleMode::Direct) {
@@ -639,11 +818,32 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _redriveAfterGray = false;
     return;
   }
+#if FREEINK_DEVICE_X4PRO
+  if (mode == GrayscaleMode::ImageOverlay && fb) {
+    // A previous RC3 packet or PON can leave non-OTP drive settings. Paint
+    // the base with factory B/W in that case instead of running PRE_BW_MID
+    // under the wrong settings. A pending clean still goes through displayStart.
+    if (_directGrayOnPanel && _needFullClear && fallback == RefreshMode::Fast && supportsPageTurnCleanup()) {
+      fallback = RefreshMode::Half;  // silent OTP exit before the already-required strong GC
+    }
+    if (!_otpSettingsLoaded || !_isScreenOn) {
+      displayStart(bus, fb, nullptr, fallback, turnOff);
+      displayFinish(bus, fb);
+    } else {
+      displayGrayscaleBase(bus, fb, fallback, turnOff);
+    }
+    _overlayBank = OverlayBank::ShortAA;
+    return;
+  }
+#endif
   displayGrayscaleBase(bus, fb, fallback, turnOff);
   _absoluteInput = mode == GrayscaleMode::Absolute;
 }
 
 void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+#if FREEINK_DEVICE_X4PRO
+  _magicPlanesSynced = false;
+#endif
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
   if (_absoluteInput) {
@@ -673,6 +873,9 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 #endif
 
 void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+#if FREEINK_DEVICE_X4PRO
+  _magicPlanesSynced = false;
+#endif
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
   if (_absoluteInput) {
@@ -683,10 +886,14 @@ void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   // The MSB mask marks every grey pixel (dark=(1,1), light=(0,1)); its
   // coverage separates image passes from glyph anti-aliasing without a
   // caller-side hint (see displayGray).
+#if FREEINK_DEVICE_X4PRO
+  if (_overlayBank != OverlayBank::ShortAA)
+#endif
   {
     uint32_t grayPx = 0;
     for (uint32_t i = 0; i < _bufferSize; i++) grayPx += __builtin_popcount(msb[i]);
-    _grayImagePass = grayPx * 100u > _bufferSize * 8u * FREEINK_UC8279X4_QUALITY_COVERAGE_PCT;
+    _overlayBank = grayPx * 100u > _bufferSize * 8u * FREEINK_UC8279X4_QUALITY_COVERAGE_PCT
+                       ? OverlayBank::DenseImage : OverlayBank::Auto;
   }
   if (_absoluteGrayPlanes && _grayBase != nullptr) {
     // plane1 = plane0 ^ maskMsb (streamed inverted). Then recover the B/W base
@@ -718,6 +925,9 @@ bool Uc8279X4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint
 
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
+#if FREEINK_DEVICE_X4PRO
+  _strongGcPending = true;
+#endif
   if (_textAa.active()) {
     if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
     bus.waitBusy("8279 text ready");
@@ -731,6 +941,9 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
         _isScreenOn = false;
       }
       _textVoltsSet = true;
+#if FREEINK_DEVICE_X4PRO
+      _otpSettingsLoaded = false;
+#endif
       bus.cmd(0x01);
       const uint8_t volts[] = {0x43, 0, 0x78, 0x78, 0x17};
       bus.data(volts, sizeof(volts));
@@ -787,7 +1000,14 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 
   (void)lut;
 
-  const bool image = _directGrayPass || _absoluteInput || factoryMode || _grayImagePass;
+#if FREEINK_DEVICE_X4PRO
+  if (_overlayBank == OverlayBank::ShortAA && (!_absoluteGrayPlanes || !_grayBaseValid)) {
+    // Without a folded pair (e.g. no snapshot storage), leave the B/W image visible.
+    requestResync(1);
+    return;
+  }
+#endif
+  const bool image = _directGrayPass || _absoluteInput || factoryMode || _overlayBank == OverlayBank::DenseImage;
   const auto* imagePacket = image ? selectImagePacket() : nullptr;
   const uint8_t psr = _cfg.psr0;
 
@@ -800,6 +1020,9 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   // Complete image planes need four tones; sparse overlay AA keeps the short stock bank.
   if (imagePacket) {
     // The voltage header is part of the waveform calibration, not an optional tail.
+#if FREEINK_DEVICE_X4PRO
+    _otpSettingsLoaded = false;
+#endif
     bus.cmd(CMD_PLL);
     bus.data(imagePacket[0]);
     bus.cmd(0x01);
@@ -826,7 +1049,6 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
       bus.data(lut.data, GRAY_LUT_LEN);
     }
   }
-  _grayImagePass = false;
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(_cfg.cdiAa);  // constant 0x97 every AA refresh (stock; no first/later split)
   _grayRefreshedOnce = true;
@@ -879,7 +1101,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   _directGrayOnPanel = _directGrayPass;
   _redriveAfterGray = !_directGrayPass;
   if (_directGrayPass) _needFullClear = true;
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
 }
@@ -891,6 +1113,9 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // previous / pending full clear), takes a real B/W activation via display().
   // Otherwise use stock's non-flashing prev->current transition.
   if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear) {
+#if FREEINK_DEVICE_X4PRO
+    _strongGcPending = true;
+#endif
     display(bus, fb, nullptr, fallback, turnOff);
     return;
   }
@@ -899,19 +1124,23 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
 
 void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff) {
   if (!fb) return;
+#if FREEINK_DEVICE_X4PRO
+  if (supportsPageTurnCleanup() && (!_isScreenOn || !_otpSettingsLoaded)) {
+    // After POF or a calibrated gray packet, use the stock B/W transition.
+    // The gray reference need not be an identical plane pair for a silent prime.
+    displayStart(bus, fb, nullptr, RefreshMode::Fast, turnOff);
+    displayFinish(bus, fb);
+    return;
+  }
+#endif
   _textAa.invalidate();
   // Snapshot the new B/W base for the AA fold that follows.
-  _grayBaseValid = false;
-  _absoluteGrayPlanes = false;
-  if (_grayBase != nullptr) {
-    memcpy(_grayBase, fb, _bufferSize);
-    _grayBaseValid = true;
-  }
+  snapshotGrayscaleBase(fb);
   bus.waitBusy(" 8279x4_gray_base_ready");
   // DTM1 retains the previous page's clean B/W base; load the new base into DTM2.
   // The prebw settle waveform drives that transition without an OTP GC flash.
   streamPlane(bus, CMD_DTM2, fb);
-  runGrayscalePrecondition(bus);
+  runSettle(bus, kXtfPreBwMid, " 8279x4_gray_pre_DRF");
   // Restore the B/W baseline to DTM1 (an AA upload may overwrite these; the
   // cached snapshot above survives for the fold in copyGrayscale*).
   streamPlane(bus, CMD_DTM1, fb);
@@ -930,8 +1159,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 // PSR(REG=1) -> PFS -> gate scan -> CDI 0xD7 -> CCSET -> TSSET(fast) -> upload
 // the 5 settle LUTs -> PON -> DRF -> PTOUT. Requires a valid previous page in
 // DTM1 and the new base in DTM2.
-void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
-  if (!_oldPlaneValid || !_grayRefreshedOnce) return;
+void Uc8279X4Driver::runSettle(EpdBus& bus, const SettleRow (&bank)[5], const char* refreshTag) {
   bus.waitBusy(" 8279x4_gray_pre_ready");
 
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
@@ -962,18 +1190,21 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   bus.data(_cfg.ccset);
   bus.cmd(CMD_TSSET);
   bus.data(_cfg.tssetFast);  // 0x5A
-  for (const auto& l : kXtfPreBwMid) {
+  for (const auto& l : bank) {
     bus.cmd(l[0]);
     bus.data(&l[1], PREBW_LUT_LEN);
   }
 
   powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" 8279x4_gray_pre_DRF");
+  bus.waitBusy(refreshTag);
   bus.cmd(CMD_PARTIAL_OUT);
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+#if FREEINK_DEVICE_X4PRO
+  _magicPlanesSynced = false;  // RAM-only reseeding is not proof of the physical image
+#endif
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
@@ -986,7 +1217,7 @@ void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
 
-  _grayImagePass = false;
+  _overlayBank = OverlayBank::Auto;
   _absoluteInput = false;
   _directGrayPass = false;
   _grayBaseValid = false;
