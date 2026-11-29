@@ -1309,7 +1309,7 @@ bool FreeInkDisplay::tryDisplayMagicPass(bool turnOffScreen) {
   if (!_driver->tryDisplayMagicPass(_bus, frameBuffer, turnOffScreen)) return false;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
   // A normal display swaps: active is the OLD page, and write is the newly
-  // composed target. Keep both host buffers current for repeats and cleanup.
+  // composed target. Keep both host buffers current for the next paint.
   if (frameBufferActive) memcpy(frameBufferActive, frameBuffer, bufferSize);
   _redBaselineAuthoritative = false;
 #endif

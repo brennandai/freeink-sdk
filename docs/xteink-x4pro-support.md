@@ -45,11 +45,15 @@ opposing frames, four idle frames, and 32 final frames. Both finish with one
 continuous push to the target color. Ordinary and windowed Fast still use
 factory DU. Neither cleanup requires an extra framebuffer.
 
-`tryDisplayMagicPass(turnOffScreen)` paints the current B/W write buffer with
-the early black-to-black pulse. A successful pass leaves the buffer in place
-for repeats; `false` means no new frame was painted and the caller can issue a
-normal Full or Half clean. After analog power-off, an idle OTP refresh restores
-the drive settings before Magic runs. Grayscale uses its original waveforms.
+`tryDisplayMagicPass(turnOffScreen)` performs one synchronous B/W transition.
+Unchanged pixels have idle LUT rows. Pixels changing to white or black receive
+21 driven frames on opposite rails, the duration of a change in this panel's
+factory DU table. `FREEINK_UC8279X4_MAGIC_PULSES=3` (default) splits this into
+7 + 7 + 7 with two idle frames between pulses. With `=1` the drive is continuous
+for 21 frames, followed by four idle frames. Both scans last 25 frames. OLD
+stays untouched until the refresh completes. An invalid baseline, powered-off
+panel or missing factory drive settings returns `false`; use an ordinary Full
+or Half cleanup in that case. Grayscale uses its original waveforms.
 
 For panel comparisons, build with `FREEINK_UC8279X4_GC_WAVEFORM=0` for OTP,
 `1` for the register copy of the OTP control bank, or `2` (default) for the

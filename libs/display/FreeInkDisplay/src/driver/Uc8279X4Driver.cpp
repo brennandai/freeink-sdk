@@ -89,17 +89,33 @@ constexpr uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
 };
 
 #if FREEINK_DEVICE_X4PRO && FREEINK_UC8279X4_GC_WAVEFORM == 2
-// YACP's QY Magic bank moves the late four-frame BB pulse to the first
-// slot. Exchange the same slots on VCOM and every transition to retain dose.
+#ifndef FREEINK_UC8279X4_MAGIC_PULSES
+#define FREEINK_UC8279X4_MAGIC_PULSES 3
+#endif
+
 struct SettleBank {
   uint8_t rows[5][PREBW_LUT_LEN + 1];
 };
 constexpr SettleBank makeMagicBank() {
+  // Same 25-frame scan for both variants. Match the factory DU's 21 driven
+  // frames on a change. VCOM, WW and KK keep the idle selector throughout.
+  constexpr uint8_t timing[] = {1, 7, 2, 7, 2, 1, 1,   // group 1
+                                1, 3, 4, 0, 0, 1, 1};  // group 2
+#if FREEINK_UC8279X4_MAGIC_PULSES == 3
+  constexpr unsigned drivenSlots[] = {1, 3, 8, 9};     // 7 on, 2 off, 7 on, 2 off, 7 on
+#elif FREEINK_UC8279X4_MAGIC_PULSES == 1
+  constexpr unsigned drivenSlots[] = {1, 2, 3, 4, 8};  // 21 on, 4 off
+#else
+#error "FREEINK_UC8279X4_MAGIC_PULSES must be 1 or 3"
+#endif
   SettleBank bank{};
-  for (unsigned i = 0; i < 5; ++i) {
-    for (unsigned j = 0; j <= PREBW_LUT_LEN; ++j) bank.rows[i][j] = kXtfPreBwMid[i][j];
-    bank.rows[i][2] = kXtfPreBwMid[i][10];
-    bank.rows[i][10] = kXtfPreBwMid[i][2];
+  for (unsigned row = 0; row < 5; ++row) {
+    bank.rows[row][0] = 0x20 + row;
+    for (unsigned slot = 0; slot < sizeof(timing); ++slot) bank.rows[row][1 + slot] = timing[slot];
+  }
+  for (const auto slot : drivenSlots) {
+    bank.rows[2][1 + slot] |= 0x80;  // 0x22: black -> white
+    bank.rows[3][1 + slot] |= 0x40;  // 0x23: white -> black
   }
   return bank;
 }
@@ -726,14 +742,14 @@ void Uc8279X4Driver::preferQuickClean() {
 
 bool Uc8279X4Driver::tryDisplayMagicPass(EpdBus& bus, const uint8_t* fb, bool turnOff) {
 #if FREEINK_UC8279X4_GC_WAVEFORM == 2
-  if (!fb || !supportsPageTurnCleanup() || _pendingRefresh || !_magicPlanesSynced || _needFullClear ||
-      !_oldPlaneValid || _strongGcPending || _textAa.active()) return false;
+  // An OTP priming scan would also drive unchanged pixels. Leave a cold or
+  // non-B/W-calibrated panel to the caller's ordinary strong cleanup instead.
+  if (!fb || !supportsPageTurnCleanup() || !_isScreenOn || !_otpSettingsLoaded || _pendingRefresh ||
+      !_magicPlanesSynced || _needFullClear || !_oldPlaneValid || _strongGcPending || _textAa.active()) return false;
 
   bus.waitBusy(" 8279x4_magic_ready");
-  // PON reloads MTP. Prime on the retained identical OLD/NEW planes before
-  // sending the destination; the register settle then uses factory drive settings.
-  if (!_isScreenOn || !_otpSettingsLoaded) primeOtpSettings(bus);
   streamPlane(bus, CMD_DTM2, fb);
+  // All pulses use DTM1=A and DTM2=B. Commit B as OLD only after BUSY clears.
   runSettle(bus, kMagicBank.rows, " 8279x4_MAGIC_DRF");
   streamPlane(bus, CMD_DTM1, fb);
   snapshotGrayscaleBase(fb);

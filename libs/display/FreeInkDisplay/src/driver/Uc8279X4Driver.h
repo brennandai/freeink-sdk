@@ -201,8 +201,8 @@ class Uc8279X4Driver : public PanelDriver {
   bool _quickGcNext = false;
   // True while the drive settings still match the last OTP refresh.
   bool _otpSettingsLoaded = false;
-  // Both controller planes still hold the B/W frame on glass. Unlike
-  // _oldPlaneValid, this permits an idle OTP DU without writing either plane.
+  // Only a completed whole-panel B/W paint establishes the baseline for Magic;
+  // a RAM-only restore or partial-window refresh does not.
   bool _magicPlanesSynced = false;
   bool _pendingStrongGc = false;
 #endif

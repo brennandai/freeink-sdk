@@ -30,7 +30,7 @@ void expectPlane(const Bytes& wire, uint8_t color) {
   assert(std::all_of(wire.begin() + 12000, wire.end(), [=](uint8_t b) { return b == color; }));
 }
 
-void expectSettleBank(const EpdBus& bus, bool magic) {
+void expectGraySettleBank(const EpdBus& bus) {
   // Stock PRE_BW_MID doses, including the normally late four-frame BB pulse.
   for (unsigned row = 0; row < 5; ++row) {
     const uint8_t drive = row == 2 ? 0x80 : row == 3 ? 0x40 : 0;
@@ -38,9 +38,35 @@ void expectSettleBank(const EpdBus& bus, bool magic) {
     for (unsigned slot : {1, 2, 3, 4, 8, 9}) expected[slot] |= drive;
     if (row == 1) expected[2] |= 0x80;
     if (row == 4) expected[9] |= 0x40;
-    if (magic) std::swap(expected[1], expected[9]);
     expected.resize(42);
     assert(last(bus, 0x20 + row) == expected);
+  }
+}
+
+// Decode the bus uploads into one rail selector per frame, independently of
+// the production phase layout. VCOM, WW and KK must be idle at every frame.
+void expectMagicBank(const EpdBus& bus) {
+  for (uint8_t reg = 0x20; reg <= 0x24; ++reg) {
+    const auto& lut = last(bus, reg);
+    assert(lut.size() == 42);
+    Bytes frames;
+    for (size_t offset = 0; offset < lut.size(); offset += 7) {
+      if (lut[offset] == 0) {
+        assert(std::all_of(lut.begin() + offset, lut.end(), [](uint8_t b) { return b == 0; }));
+        break;
+      }
+      assert(lut[offset] == 1 && lut[offset + 5] == 1 && lut[offset + 6] == 1);
+      for (unsigned phase = 1; phase <= 4; ++phase) {
+        const auto byte = lut[offset + phase];
+        frames.insert(frames.end(), byte & 0x3f, byte >> 6);
+      }
+    }
+    assert(frames.size() == 25);
+    const int target = reg == 0x22 ? 2 : reg == 0x23 ? 1 : 0;
+    for (unsigned i = 0; i < frames.size(); ++i) {
+      const bool drive = EXPECTED_MAGIC_PULSES == 1 ? i < 21 : i < 7 || (i >= 9 && i < 16) || i >= 18;
+      assert(frames[i] == (drive ? target : 0));
+    }
   }
 }
 
@@ -50,26 +76,23 @@ void expectRefusal(FreeInkDisplay& d) {
   assert(d._bus.writes.empty());
 }
 
-void expectMagic(FreeInkDisplay& d, uint8_t color, bool prime, bool turnOff) {
+void expectMagic(FreeInkDisplay& d, uint8_t color, bool turnOff = false) {
   auto& bus = d._bus;
   bus.clear();
   const auto* draw = d.getFrameBuffer();
   assert(d.tryDisplayMagicPass(turnOff));
   assert(draw == d.getFrameBuffer());
-  Bytes expected;
-  // Re-power on the existing, identical B/W planes before uploading a single
-  // destination byte. The first DRF is OTP, the second runs the Magic LUT.
-  if (prime) expected = {0x50, 0xe0, 0xe5, 0x03, 0xe1, 0x04, 0x91, 0x90, 0x00, 0x12, 0x92};
-  const Bytes magic = {0x13, 0x91, 0x90, 0x00, 0x03, 0xe1, 0x50, 0xe0, 0xe5,
-                       0x20, 0x21, 0x22, 0x23, 0x24, 0x12, 0x92, 0x10};
-  expected.insert(expected.end(), magic.begin(), magic.end());
+  Bytes expected = {0x13, 0x91, 0x90, 0x00, 0x03, 0xe1, 0x50, 0xe0, 0xe5,
+                    0x20, 0x21, 0x22, 0x23, 0x24, 0x12, 0x92, 0x10};
   if (turnOff) expected.push_back(0x02);
   assert(commands(bus) == expected);
-  if (prime) assert(bus.writes[8].bytes == Bytes({0x17, 0x4d}));
+  const auto refresh = std::find(expected.begin(), expected.end(), 0x12);
+  const size_t afterRefresh = (refresh - expected.begin()) + 1;
+  assert(std::count(bus.busyWaitWriteCounts.begin(), bus.busyWaitWriteCounts.end(), afterRefresh) == 1);
   assert(last(bus, 0x00) == Bytes({0x37, 0x4d}));
   assert(last(bus, 0x90) == Bytes({0, 0, 3, 0x1f, 0, 120, 2, 0x57, 1}));
   assert(last(bus, 0x50) == Bytes{0xd7} && last(bus, 0xe5) == Bytes{0x5a});
-  expectSettleBank(bus, true);
+  expectMagicBank(bus);
   expectPlane(last(bus, 0x13), color);
   assert(last(bus, 0x10) == last(bus, 0x13));
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -102,7 +125,7 @@ void testGray(FreeInkDisplay& d, GrayscaleMode mode, bool text) {
   if (mode == GrayscaleMode::Overlay || mode == GrayscaleMode::ImageOverlay) {
     d._bus.clear();
     d.displayBuffer(FreeInkDisplay::FAST_REFRESH);
-    if (mode == GrayscaleMode::ImageOverlay) expectSettleBank(d._bus, false);
+    if (mode == GrayscaleMode::ImageOverlay) expectGraySettleBank(d._bus);
     else assert(last(d._bus, 0x00) == Bytes({0x17, 0x4d}));  // text voltages required OTP
     expectRefusal(d);  // the Fast paint did not discharge the strong-clean obligation
   }
@@ -112,7 +135,7 @@ void testGray(FreeInkDisplay& d, GrayscaleMode mode, bool text) {
   const auto& strong = kUc8279X4GcMergedStrong[4];
   assert(last(d._bus, 0x24) == Bytes(strong.data, strong.data + UC8279X4_GC_LUT_LEN));
   d.clearScreen(0x6e);
-  expectMagic(d, 0x6e, false, false);
+  expectMagic(d, 0x6e);
 }
 }  // namespace
 
@@ -147,16 +170,19 @@ void testUc8279X4Magic() {
   if (EXPECTED_GC_WAVEFORM != 2) {
     expectRefusal(d);
   } else {
-    // Draw a new frame after the normal display swapped the buffers, then
-    // reinforce it twice without redrawing. The next ordinary Fast stays DU.
+    // The bit patterns contain all four OLD/NEW transitions. Each turn is
+    // one activation followed by a single commit of that page to OLD.
     d.clearScreen(0xa6);
-    expectMagic(d, 0xa6, false, false);
-    expectMagic(d, 0xa6, false, false);
-    expectMagic(d, 0xa6, false, true);
+    expectMagic(d, 0xa6);
     d.clearScreen(0xc3);
-    expectMagic(d, 0xc3, true, true);
+    expectMagic(d, 0xc3);
+    d.clearScreen(0x5a);
+    expectMagic(d, 0x5a, true);
     d.clearScreen(0x35);
-    expectMagic(d, 0x35, true, false);
+    expectRefusal(d);  // no hidden same-color DU prime in a selective refresh
+    d.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+    d.clearScreen(0xc3);
+    expectMagic(d, 0xc3);
     d._bus.clear();
     d.clearScreen(0xf1);
     d.displayBuffer(FreeInkDisplay::FAST_REFRESH);

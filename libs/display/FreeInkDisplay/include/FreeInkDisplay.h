@@ -316,9 +316,8 @@ class FreeInkDisplay {
   bool supportsPageTurnCleanup() const;
   // One-shot hint that the next clean refresh is a routine page-turn cleanup.
   void preferQuickClean();
-  // Paint the current B/W write buffer with one Magic pass. False means no
-  // new frame was displayed. On success the write buffer stays in place so
-  // the caller can repeat the same pass without redrawing or swapping.
+  // Paint changed B/W pixels in a single synchronous activation. The old
+  // page remains the reference for the entire waveform. False requests a clean fallback.
   bool tryDisplayMagicPass(bool turnOffScreen = false);
   void beginDisplayWork();
   void abortPostRefresh();

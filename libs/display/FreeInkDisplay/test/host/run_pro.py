@@ -29,9 +29,9 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
     shutil.copy2(HERE / "pro_stubs/EpdBus.h", root / "src/bus/EpdBus.h")
     # Both buffering modes on the default bank, plus OTP, register control
     # and a build without the Pro panel.
-    builds = ((False, True, None), (True, True, None), (False, True, 0),
-              (False, True, 1), (False, False, None))
-    for single, pro, waveform in builds:
+    builds = ((False, True, None, 3), (True, True, None, 3), (True, True, None, 1),
+              (False, True, 0, 3), (False, True, 1, 3), (False, False, None, 3))
+    for single, pro, waveform, pulses in builds:
         exe = root / "pro-suite"
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                    "-Wno-unused-parameter", "-Wno-unused-function", "-DBOARD_HAS_PSRAM=1",
@@ -43,6 +43,9 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
             command += ["-DFREEINK_DEVICE_X4PRO=1"]
         if waveform is not None:
             command += [f"-DFREEINK_UC8279X4_GC_WAVEFORM={waveform}"]
+        if pulses != 3:
+            command += [f"-DFREEINK_UC8279X4_MAGIC_PULSES={pulses}"]
+        command += [f"-DEXPECTED_MAGIC_PULSES={pulses}"]
         expected = 0 if not pro else 2 if waveform is None else waveform
         command += [f"-DEXPECTED_GC_WAVEFORM={expected}", str(HERE / "test_pro.cpp"),
                     str(HERE / "test_uc8279x4_gc.cpp"), str(HERE / "test_uc8279x4_image_overlay.cpp"),
@@ -50,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
         command += [str(root / f"src/driver/{name}Driver.cpp") for name in drivers]
         subprocess.run(command + ["-o", str(exe)], check=True)
         subprocess.run([str(exe), "gc"], check=True)
-        if not pro or waveform is not None:
+        if not pro or waveform is not None or pulses != 3:
             continue
         subprocess.run([str(exe)], check=True)
         subprocess.run([str(exe), "sticky"], check=True)
