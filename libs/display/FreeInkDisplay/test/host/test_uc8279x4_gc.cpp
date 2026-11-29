@@ -110,7 +110,7 @@ static void checkGcRegisters(const EpdBus& bus, bool registerGc, bool strong) {
       // uninterrupted drive to the final color. No late tail on either rail.
       const uint8_t target = w.command == 0x20 ? 0 : (w.command <= 0x22 ? 2 : 1);
       const uint8_t opposite = target == 0 ? 0 : 3 - target;
-      const unsigned framesPerDirection = strong ? 32 : 24;
+      const unsigned framesPerDirection = strong ? 32 : 20;
       Bytes expected(framesPerDirection, opposite), actual;
       if (strong) expected.insert(expected.end(), 4, 0);
       expected.insert(expected.end(), framesPerDirection, target);
