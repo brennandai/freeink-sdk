@@ -153,6 +153,7 @@ void testUc8279X4Magic() {
   expectRefusal(d);
   d.clearScreen(0x5a);
   d.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+  expectPlane(last(d._bus, 0x10), 0x5a);
 
   for (auto variant : {0, 1, 3, 0x67, 0x68, 0x69, 0xff}) {
     BoardConfig::ACTIVE.displayControllerVariant = variant;
@@ -170,10 +171,12 @@ void testUc8279X4Magic() {
   if (EXPECTED_GC_WAVEFORM != 2) {
     expectRefusal(d);
   } else {
-    // The bit patterns contain all four OLD/NEW transitions. Each turn is
-    // one activation followed by a single commit of that page to OLD.
+    // 0x5a -> 0xa6 -> 0x5a exercises all four OLD/NEW rows in both directions.
+    // expectMagic checks the wire LUT and the committed OLD plane after each turn.
     d.clearScreen(0xa6);
     expectMagic(d, 0xa6);
+    d.clearScreen(0x5a);
+    expectMagic(d, 0x5a);
     d.clearScreen(0xc3);
     expectMagic(d, 0xc3);
     d.clearScreen(0x5a);

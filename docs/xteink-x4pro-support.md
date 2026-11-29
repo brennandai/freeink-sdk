@@ -39,7 +39,7 @@ for version-scoped controller findings.
 
 `supportsPageTurnCleanup()` identifies this panel when the merged waveform is
 enabled. Call `preferQuickClean()` immediately before a routine B/W Full or Half
-page-turn cleanup to request 26 frames on each rail. Without that hint, after
+page-turn cleanup to request 24 frames on each rail. Without that hint, after
 wake or grayscale, or when powering off with the paint, the driver uses 32
 opposing frames, four idle frames, and 32 final frames. Both finish with one
 continuous push to the target color. Ordinary and windowed Fast still use
